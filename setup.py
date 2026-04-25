@@ -25,6 +25,7 @@ setup(
         'console_scripts': [
             'keyboard_control = keyboard_mecanum.keyboard_control_node:main',
             'qr_scanner = keyboard_mecanum.qr_scanner_node:main',
+            'keyboard_control_improved = keyboard_mecanum.keyboard_control_node_improved:main'
         ],
     },
 )

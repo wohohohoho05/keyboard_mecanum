@@ -101,8 +101,8 @@ speedBindings = {
 # 舵机控制按键映射 (角度)
 servoBindings = {
     'j': -60,  # S1向左 60度
-    'k': 0,    # S1中位
-    'l': 60,   # S1向右 60度
+    'k': 40,    # S1中位
+    'l': 80,   # S1向右 60度
     'J': -60,
     'K': 0,
     'L': 60,
@@ -118,16 +118,29 @@ class KeyboardControlNode(Node):
         self.servo_s1_pub = self.create_publisher(Int32, 'servo_s1', 10)
         
         # 声明参数
-        self.declare_parameter('linear_speed_limit', 1.0)
-        self.declare_parameter('angular_speed_limit', 5.0)
+        self.declare_parameter('linear_speed_limit', 5.0)
+        self.declare_parameter('angular_speed_limit', 20.0)
+        self.declare_parameter('keyboard_poll_timeout', 0.02)
+        self.declare_parameter('key_hold_timeout', 0.06)
         
         # 获取参数
         self.linear_speed_limit = self.get_parameter('linear_speed_limit').value
         self.angular_speed_limit = self.get_parameter('angular_speed_limit').value
+        self.keyboard_poll_timeout = self.get_parameter('keyboard_poll_timeout').value
+        self.key_hold_timeout = self.get_parameter('key_hold_timeout').value
         
         # 初始速度
-        self.speed = 0.3
-        self.turn = 1.5
+        self.speed = 2.0
+        self.turn = 5.0
+
+        # 合法化输入参数，避免错误参数导致行为异常
+        if self.keyboard_poll_timeout <= 0.0:
+            self.keyboard_poll_timeout = 0.02
+        if self.key_hold_timeout < self.keyboard_poll_timeout:
+            self.key_hold_timeout = self.keyboard_poll_timeout
+
+        # 按键保持时间：避免键盘自动重复和轮询间隙导致速度抖动
+        self.last_motion_key_time = self.get_clock().now()
         
         # 保存终端设置
         self.settings = termios.tcgetattr(sys.stdin)
@@ -140,6 +153,12 @@ class KeyboardControlNode(Node):
         rlist, _, _ = select.select([sys.stdin], [], [], timeout)
         if rlist:
             key = sys.stdin.read(1)
+            # 清空已缓冲的重复输入，仅保留最新按键，降低松手后拖尾
+            while True:
+                rlist, _, _ = select.select([sys.stdin], [], [], 0)
+                if not rlist:
+                    break
+                key = sys.stdin.read(1)
         else:
             key = ''
         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, self.settings)
@@ -161,13 +180,15 @@ class KeyboardControlNode(Node):
             th = 0
             
             while rclpy.ok():
-                key = self.getKey(timeout=0.05)  # 50ms超时，提高响应速度
+                key = self.getKey(timeout=self.keyboard_poll_timeout)
+                now = self.get_clock().now()
                 
                 # 处理移动按键
                 if key in moveBindings.keys():
                     x = moveBindings[key][0]
                     y = moveBindings[key][1]
                     th = moveBindings[key][2]
+                    self.last_motion_key_time = now
                     
                 # 处理速度调整按键
                 elif key in speedBindings.keys():
@@ -201,11 +222,13 @@ class KeyboardControlNode(Node):
                 elif key == '\x03':  # Ctrl+C
                     break
                 
-                # 如果没有按键，则停止（这是长按模式的核心）
+                # 没有读到新按键时，短时间保持最近一次运动指令，减少抖动
                 elif key == '':
-                    x = 0
-                    y = 0
-                    th = 0
+                    elapsed = (now - self.last_motion_key_time).nanoseconds / 1e9
+                    if elapsed > self.key_hold_timeout:
+                        x = 0
+                        y = 0
+                        th = 0
                 
                 # 发布速度消息
                 twist = Twist()
@@ -241,4 +264,5 @@ def main(args=None):
 
 if __name__ == '__main__':
     main()
+
 
